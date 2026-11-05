@@ -492,7 +492,7 @@ h1 {
   cursor: pointer;
 }
 .subtask-row .stext { flex: 1; font-size: 12.5px; line-height: 1.45; word-break: break-word; color: var(--ink); cursor: text; }
-.subtask-row.done .stext { text-decoration: line-through; color: var(--ink-faint); }
+.subtask-row.done .stext { color: var(--ink-faint); }
 .subtask-row .stext-edit { flex: 1; min-width: 0; font-size: 12.5px; padding: 1px 5px; border-color: var(--pine); }
 .subtask-row .sdel {
   flex: none;
