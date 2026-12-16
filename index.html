@@ -9,7 +9,7 @@
 </head>
 <body>
 
-<div class="shell">
+<div class="shell wide">
   <header class="top">
     <div>
       <p class="eyebrow">진행 현황판</p>
@@ -116,7 +116,14 @@
 <script type="module">
 import * as Core from "./board-core.js";
 
-var BOARD_STATUSES = Core.STATUSES.filter(function (s) { return s.id !== "done"; }); // todo, doing only
+// 고정(왼쪽) + todo + doing. 완료는 history.html에서.
+var FLOW_STATUSES = Core.STATUSES.filter(function (s) { return s.id !== "done"; });
+var BOARD_STATUSES = [Core.PINNED_STATUS].concat(FLOW_STATUSES);
+var EMPTY_MSG = {
+  pinned: "FLEX 결재, 월별 집행 건처럼 계속 쓰는 카드를 여기로 끌어다 두세요",
+  todo: "새 업무를 추가해보세요",
+  doing: "진행 중인 업무가 없습니다"
+};
 
 function render() {
   renderTabs();
@@ -139,7 +146,7 @@ function renderTemplatePanel() {
 
 function renderCounts() {
   var el = document.getElementById("counts");
-  el.innerHTML = BOARD_STATUSES.map(function (s) {
+  el.innerHTML = FLOW_STATUSES.map(function (s) {
     return "<span><b>" + Core.visibleTasksFor(s.id).length + "</b>" + s.label + "</span>";
   }).join("");
   document.getElementById("historyLink").textContent = "완료 " + Core.visibleTasksFor("done").length + "건 보기 →";
@@ -161,13 +168,13 @@ function renderBoard() {
     var isAddOpen = Core.isAddOpenFor(s.id);
     var cardsHtml = tasks.map(function (t) { return Core.cardOrFormHtml(t); }).join("");
     if (!cardsHtml && !isAddOpen) {
-      var msg = s.id === "todo" ? "새 업무를 추가해보세요" : "진행 중인 업무가 없습니다";
-      cardsHtml = '<div class="empty">' + msg + "</div>";
+      cardsHtml = '<div class="empty">' + EMPTY_MSG[s.id] + "</div>";
     }
     return '<section class="column" data-status="' + s.id + '">' +
       '<div class="accent"></div>' +
-      '<div class="colhead"><div class="label"><h3>' + s.label + '</h3><span class="n mono">' + tasks.length + "</span></div>" +
-      (s.id === "todo" ? '<button type="button" class="addbtn" data-open-add title="새 업무 추가">' + Core.icon("plus", 15) + "</button>" : "") +
+      '<div class="colhead"><div class="label"><h3>' + s.label + '</h3><span class="n mono">' + tasks.length + "</span>" +
+      (s.id === "pinned" ? '<span class="colnote">계속 쓰는 카드</span>' : "") + "</div>" +
+      (s.id !== "doing" ? '<button type="button" class="addbtn" data-open-add title="' + (s.id === "pinned" ? "고정 칸에 새 카드 추가" : "새 업무 추가") + '">' + Core.icon("plus", 15) + "</button>" : "") +
       "</div>" +
       '<div class="cardlist" data-list="' + s.id + '">' +
       (isAddOpen ? Core.formHtml(null, s.id) : "") +

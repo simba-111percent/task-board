@@ -352,6 +352,16 @@ h1 {
 .column .accent { height: 3px; border-radius: 10px 10px 0 0; }
 .column[data-status="todo"] .accent { background: var(--clay); }
 .column[data-status="doing"] .accent { background: var(--ochre); }
+.column[data-status="pinned"] .accent { background: var(--pine); }
+.colhead .colnote { font-size: 11px; color: var(--ink-faint); font-weight: 400; }
+
+/* index.html: 고정 · 해야 할 일 · 진행중 3칸이라 넓은 화면을 끝까지 쓴다 */
+.shell.wide { max-width: 1960px; }
+/* 3칸이 나란히 들어가지 않는 폭에서는 고정 칸만 위로 한 줄 전체를 차지 */
+@media (min-width: 721px) and (max-width: 1180px) {
+  .board { flex-wrap: wrap; }
+  .column[data-status="pinned"] { flex-basis: 100%; }
+}
 
 .colhead {
   display: flex;
@@ -411,8 +421,27 @@ h1 {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  position: relative;
 }
 .card.dragging { opacity: 0.4; }
+
+/* 드래그 중 "여기로 들어감" 표시선. 자리를 차지하지 않게(레이아웃이 밀려서 깜빡이지 않게)
+   카드/하위 항목 사이 간격 한가운데에 절대 위치로 그린다. */
+.card.drop-before::before, .card.drop-after::after,
+.subtask-row.drop-before::before, .subtask-row.drop-after::after {
+  content: "";
+  position: absolute;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--pine);
+  box-shadow: 0 0 0 2px var(--pine-soft);
+  pointer-events: none;
+  z-index: 2;
+}
+.card.drop-before::before { top: -7.5px; left: -5px; right: -1px; }
+.card.drop-after::after { bottom: -7.5px; left: -5px; right: -1px; }
+.subtask-row.drop-before::before { top: -3px; left: 0; right: 0; }
+.subtask-row.drop-after::after { bottom: -3px; left: 0; right: 0; }
 .card-handle { display: flex; flex-direction: column; gap: 6px; }
 .card-handle[draggable="true"] { cursor: grab; }
 .card-handle[draggable="true"]:active { cursor: grabbing; }
@@ -468,7 +497,7 @@ h1 {
 .subtask-bar > span { display: block; height: 100%; background: var(--pine); }
 .subtasks { display: flex; flex-direction: column; gap: 3px; }
 .subtasks.drag-over { background: var(--pine-soft); border-radius: 6px; }
-.subtask-row { display: flex; align-items: flex-start; gap: 5px; }
+.subtask-row { display: flex; align-items: flex-start; gap: 5px; position: relative; }
 .subtask-row.dragging { opacity: 0.4; }
 .subtask-row .sgrip {
   flex: none;
@@ -540,7 +569,7 @@ h1 {
 .movegroup button:hover:not(:disabled) { background: var(--surface-2); color: var(--pine); }
 .movegroup button:disabled { opacity: 0.25; cursor: default; }
 .movegroup svg, .metabtn svg { width: 14px; height: 14px; }
-.metabtn.edit:hover { color: var(--pine); background: var(--surface-2); }
+.metabtn.edit:hover, .metabtn.pin:hover { color: var(--pine); background: var(--surface-2); }
 .metabtn.del:hover { color: var(--rust); background: var(--rust-soft); }
 .metabtn.del.confirm { color: var(--rust); background: var(--rust-soft); }
 .metabtn.del.confirm::after { content: "삭제?"; font-size: 10px; margin-left: 3px; }

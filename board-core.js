@@ -16,6 +16,18 @@ export const STATUSES = [
   { id: "done", label: "완료된 일" }
 ];
 
+// 왼쪽 "고정" 칸: 해야 할 일 → 진행중 → 완료 흐름 밖에서 계속 쓰는 카드(FLEX 결재, 월별 집행 건 등).
+// STATUSES에 끼우지 않은 건 일부러다 - moveTask가 STATUSES 인덱스 ±1로 흐름을 옮기고,
+// moveButtonsHtml도 그 인덱스로 버튼을 고르기 때문에, 맨 앞에 끼우면 기존 버튼이 전부 한 칸씩 밀린다.
+// 고정 칸 출입은 data-move-to(moveTaskTo) 또는 드래그로만 한다.
+export const PINNED_STATUS = { id: "pinned", label: "고정" };
+
+export function statusLabel(id) {
+  if (id === PINNED_STATUS.id) return PINNED_STATUS.label;
+  var s = STATUSES.find(function (x) { return x.id === id; });
+  return s ? s.label : id;
+}
+
 export const DEFAULT_CATEGORIES = [
   { id: "cat-buy", label: "구매·발주", color: "#b5714a" },
   { id: "cat-approve", label: "결재·승인", color: "#5b7185" },
@@ -43,7 +55,8 @@ export const ICONS = {
   grip: '<circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none"/>',
   sliders: '<line x1="4" y1="6" x2="20" y2="6"/><circle cx="14" cy="6" r="2"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="8" cy="12" r="2"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="16" cy="18" r="2"/>',
   archive: '<path d="M3 4h18v4H3z"/><path d="M4 8v12h16V8"/><path d="M10 12h4"/>',
-  board: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>'
+  board: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 3h6l-1 6 4 4H6l4-4z"/>'
 };
 
 export function icon(name, size) {
@@ -588,9 +601,16 @@ export function moveTask(id, dir) {
   var t = state.tasks.find(function (x) { return x.id === id; });
   if (!t) return;
   var idx = STATUSES.findIndex(function (s) { return s.id === t.status; });
+  if (idx === -1) return; // 고정 칸 카드는 ±1 흐름 밖 - moveTaskTo로만 옮긴다
   var next = idx + dir;
   if (next < 0 || next >= STATUSES.length) return;
-  var newStatus = STATUSES[next].id;
+  moveTaskTo(id, STATUSES[next].id);
+}
+
+// 특정 칸으로 바로 옮기기 (고정 칸 ↔ 해야 할 일/완료). 옮긴 칸의 맨 위에 놓는다.
+export function moveTaskTo(id, newStatus) {
+  var t = state.tasks.find(function (x) { return x.id === id; });
+  if (!t || t.status === newStatus) return;
   var targetOrders = state.tasks.filter(function (x) { return x.status === newStatus; }).map(function (x) { return x.order; });
   t.order = (targetOrders.length ? Math.min.apply(null, targetOrders) : Date.now()) - 1;
   t.status = newStatus;
@@ -774,7 +794,12 @@ export function formHtml(task, status) {
 // moveHtml: idx 0 (todo) -> forward only; idx 1 (doing) -> back + explicit "완료" button;
 // idx 2 (done, history page) -> "되돌리기" only. This replaces drag-to-done now that the
 // done column isn't part of the main board.
-function moveButtonsHtml(idx) {
+// Pinned column (status "pinned", idx -1): "고정 해제" (back to 해야 할 일) + "완료".
+function moveButtonsHtml(idx, status) {
+  if (status === PINNED_STATUS.id) {
+    return '<button type="button" data-move-to="todo" title="고정 해제 (해야 할 일로)">' + icon("left") + "</button>" +
+      '<button type="button" class="donebtn" data-move-to="done" title="완료 처리">' + icon("check", 13) + " 완료</button>";
+  }
   if (idx === 0) {
     return '<button type="button" data-move="1" title="진행중으로 이동">' + icon("right") + "</button>";
   }
@@ -831,8 +856,11 @@ export function cardHtml(t, opts) {
     '<div class="subtasks">' + subtaskRows + "</div>" +
     subtaskAdd +
     '<div class="actions">' +
-    '<div class="movegroup">' + moveButtonsHtml(idx) + "</div>" +
+    '<div class="movegroup">' + moveButtonsHtml(idx, t.status) + "</div>" +
     '<div class="movegroup">' +
+    (t.status === "todo" || t.status === "doing"
+      ? '<button type="button" class="metabtn pin" data-move-to="pinned" title="왼쪽 고정 칸으로">' + icon("pin") + "</button>"
+      : "") +
     '<button type="button" class="metabtn edit" data-open-edit title="수정">' + icon("pencil") + "</button>" +
     '<button type="button" class="metabtn del' + (delConfirm ? " confirm" : "") + '" data-delete title="삭제">' + (delConfirm ? "" : icon("trash")) + "</button>" +
     "</div></div></div>";
@@ -852,6 +880,41 @@ export function isAddOpenFor(status) {
 // add/toggle/edit/delete/reorder, card drag-and-drop) to rootEl via event delegation.
 // Card-level drag only does anything on pages that render `.column` wrappers (index.html);
 // on history.html it's simply a no-op since there's nowhere to drop onto.
+
+// Drop position (index among `els`, which must already exclude the item being dragged) for a
+// pointer at clientY: before the first element whose vertical midpoint is below the pointer.
+// Used by both the dragover indicator line and the actual drop, so the line always shows
+// exactly where the item will land.
+function dropIndexAt(els, clientY) {
+  for (var i = 0; i < els.length; i++) {
+    var rect = els[i].getBoundingClientRect();
+    if (clientY < rect.top + rect.height / 2) return i;
+  }
+  return els.length;
+}
+
+function clearDropMarks() {
+  document.querySelectorAll(".drop-before, .drop-after").forEach(function (el) {
+    el.classList.remove("drop-before", "drop-after");
+  });
+}
+
+// Line goes above els[idx], or below the last element when dropping at the end. With no other
+// elements (empty column / only subtask) the container's own drag-over highlight is enough.
+function markDropAt(els, idx) {
+  clearDropMarks();
+  if (!els.length) return;
+  if (idx < els.length) els[idx].classList.add("drop-before");
+  else els[els.length - 1].classList.add("drop-after");
+}
+
+function cardsInColumnExcept(col, id) {
+  return Array.prototype.filter.call(col.querySelectorAll(".card"), function (c) { return c.dataset.cardId !== id; });
+}
+
+function subtaskRowsExcept(subList, subtaskId) {
+  return Array.prototype.filter.call(subList.querySelectorAll(".subtask-row"), function (r) { return r.dataset.subtaskId !== subtaskId; });
+}
 
 export function wireCardEvents(rootEl) {
   function focusFirstInput() {
@@ -929,6 +992,12 @@ export function wireCardEvents(rootEl) {
     if (moveBtn) {
       var cid = moveBtn.closest(".card").dataset.cardId;
       moveTask(cid, parseInt(moveBtn.dataset.move, 10));
+      return;
+    }
+
+    var moveToBtn = e.target.closest("[data-move-to]");
+    if (moveToBtn) {
+      moveTaskTo(moveToBtn.closest(".card").dataset.cardId, moveToBtn.dataset.moveTo);
       return;
     }
 
@@ -1061,6 +1130,7 @@ export function wireCardEvents(rootEl) {
     if (card) card.classList.remove("dragging");
     document.querySelectorAll(".column.drag-over").forEach(function (c) { c.classList.remove("drag-over"); });
     document.querySelectorAll(".subtasks.drag-over").forEach(function (c) { c.classList.remove("drag-over"); });
+    clearDropMarks();
     draggedId = null;
     draggedSubtask = null;
   });
@@ -1074,6 +1144,8 @@ export function wireCardEvents(rootEl) {
       e.preventDefault();
       e.dataTransfer.dropEffect = "move";
       subList.classList.add("drag-over");
+      var rowsOver = subtaskRowsExcept(subList, draggedSubtask.subtaskId);
+      markDropAt(rowsOver, dropIndexAt(rowsOver, e.clientY));
       return;
     }
     var col = e.target.closest(".column");
@@ -1081,16 +1153,18 @@ export function wireCardEvents(rootEl) {
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
     col.classList.add("drag-over");
+    var cardsOver = cardsInColumnExcept(col, draggedId);
+    markDropAt(cardsOver, dropIndexAt(cardsOver, e.clientY));
   });
 
   rootEl.addEventListener("dragleave", function (e) {
     if (draggedSubtask) {
       var subList = e.target.closest(".subtasks");
-      if (subList && !subList.contains(e.relatedTarget)) subList.classList.remove("drag-over");
+      if (subList && !subList.contains(e.relatedTarget)) { subList.classList.remove("drag-over"); clearDropMarks(); }
       return;
     }
     var col = e.target.closest(".column");
-    if (col && !col.contains(e.relatedTarget)) col.classList.remove("drag-over");
+    if (col && !col.contains(e.relatedTarget)) { col.classList.remove("drag-over"); clearDropMarks(); }
   });
 
   rootEl.addEventListener("drop", function (e) {
@@ -1101,15 +1175,8 @@ export function wireCardEvents(rootEl) {
       if (!subOwnerCard || subOwnerCard.dataset.cardId !== draggedSubtask.taskId) { draggedSubtask = null; return; }
       e.preventDefault();
       subList.classList.remove("drag-over");
-      var rows = Array.prototype.filter.call(
-        subList.querySelectorAll(".subtask-row"),
-        function (r) { return r.dataset.subtaskId !== draggedSubtask.subtaskId; }
-      );
-      var subDropIndex = rows.length;
-      for (var j = 0; j < rows.length; j++) {
-        var srect = rows[j].getBoundingClientRect();
-        if (e.clientY < srect.top + srect.height / 2) { subDropIndex = j; break; }
-      }
+      clearDropMarks();
+      var subDropIndex = dropIndexAt(subtaskRowsExcept(subList, draggedSubtask.subtaskId), e.clientY);
       reorderSubtask(draggedSubtask.taskId, draggedSubtask.subtaskId, subDropIndex);
       draggedSubtask = null;
       return;
@@ -1118,17 +1185,9 @@ export function wireCardEvents(rootEl) {
     if (!col || !draggedId) return;
     e.preventDefault();
     col.classList.remove("drag-over");
-    var status = col.dataset.status;
-    var cardEls = Array.prototype.filter.call(
-      col.querySelectorAll(".card"),
-      function (c) { return c.dataset.cardId !== draggedId; }
-    );
-    var dropIndex = cardEls.length;
-    for (var i = 0; i < cardEls.length; i++) {
-      var rect = cardEls[i].getBoundingClientRect();
-      if (e.clientY < rect.top + rect.height / 2) { dropIndex = i; break; }
-    }
-    dropTask(draggedId, status, dropIndex);
+    clearDropMarks();
+    var dropIndex = dropIndexAt(cardsInColumnExcept(col, draggedId), e.clientY);
+    dropTask(draggedId, col.dataset.status, dropIndex);
     draggedId = null;
   });
 }
@@ -1398,15 +1457,14 @@ export function exportCsv() {
   var header = ["상태", "담당자", "카테고리", "제목", "날짜", "진행률", "하위 항목", "비고"];
   var rows = [header.map(function (h) { return csvField(h, false); }).join(",")];
   var tasks = [];
-  STATUSES.forEach(function (s) {
+  [PINNED_STATUS].concat(STATUSES).forEach(function (s) {
     visibleTasksFor(s.id).forEach(function (t) { tasks.push(t); });
   });
   tasks.forEach(function (t) {
-    var statusInfo = STATUSES.find(function (s) { return s.id === t.status; });
     var a = assigneeById(t.assignee);
     var cat = categoryById(t.category);
     var cells = [
-      csvField(statusInfo ? statusInfo.label : t.status, false),
+      csvField(statusLabel(t.status), false),
       csvField(a ? a.label : "미지정", true),
       csvField(cat ? cat.label : "", true),
       csvField(t.title, true),
