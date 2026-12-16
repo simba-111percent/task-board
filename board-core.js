@@ -132,6 +132,22 @@ export function initAssigneeTab() {
   activeAssigneeTab = getMyAssignee() || "all";
 }
 
+// Checked subtasks are folded away on active cards so long-running cards (월별 FLEX 결재, 집행 건)
+// show only what's left to do. Which cards are expanded is a per-device view preference, kept in
+// localStorage and never synced - one person peeking at done items shouldn't expand it for all 3.
+var EXPANDED_DONE_KEY = "ops-board-expanded-done";
+var expandedDone = (function () {
+  try { return new Set(JSON.parse(localStorage.getItem(EXPANDED_DONE_KEY) || "[]")); } catch (e) { return new Set(); }
+})();
+
+function toggleExpandedDone(taskId) {
+  if (expandedDone.has(taskId)) expandedDone.delete(taskId); else expandedDone.add(taskId);
+  // Drop ids of tasks that no longer exist so the stored list can't grow forever.
+  var live = new Set(state.tasks.map(function (t) { return t.id; }));
+  expandedDone.forEach(function (id) { if (!live.has(id)) expandedDone.delete(id); });
+  localStorage.setItem(EXPANDED_DONE_KEY, JSON.stringify(Array.from(expandedDone)));
+}
+
 var draggedId = null;
 var draggedSubtask = null; // { taskId, subtaskId }
 var editingSubtask = null; // { taskId, subtaskId }
@@ -584,14 +600,24 @@ export function updateSubtaskText(taskId, subtaskId, text) {
   persist();
 }
 
-export function reorderSubtask(taskId, subtaskId, dropIndex) {
+// Move a subtask right before `beforeId`, or right after `afterId` when dropped at the end.
+// Neighbour ids rather than a numeric index on purpose: checked subtasks can be folded away
+// (hidden from the DOM), so "3rd visible row" no longer means "3rd item in the list".
+export function reorderSubtask(taskId, subtaskId, beforeId, afterId) {
   var t = state.tasks.find(function (x) { return x.id === taskId; });
   if (!t) return;
   var list = ensureSubtasks(t);
   var idx = list.findIndex(function (s) { return s.id === subtaskId; });
   if (idx === -1) return;
   var item = list.splice(idx, 1)[0];
-  list.splice(dropIndex, 0, item);
+  var target = -1;
+  if (beforeId) target = list.findIndex(function (s) { return s.id === beforeId; });
+  else if (afterId) {
+    target = list.findIndex(function (s) { return s.id === afterId; });
+    if (target !== -1) target += 1;
+  }
+  if (target === -1) target = idx; // neighbour vanished (remote edit) - leave it where it was
+  list.splice(target, 0, item);
   t.updatedAt = Date.now();
   markTaskDirty(taskId);
   persist();
@@ -824,7 +850,14 @@ export function cardHtml(t, opts) {
   var subtaskProgress = subtasks.length
     ? '<div class="subtask-progress mono"><span>' + doneCount + "/" + subtasks.length + '</span><span class="subtask-bar"><span style="width:' + Math.round(doneCount / subtasks.length * 100) + '%"></span></span></div>'
     : "";
-  var subtaskRows = subtasks.map(function (s) {
+  // 완료 카드(history)는 전부 체크돼 있으니 접지 않고 그대로 보여준다.
+  var foldable = t.status !== "done" && doneCount > 0;
+  var showDone = !foldable || expandedDone.has(t.id);
+  var foldToggle = foldable
+    ? '<button type="button" class="subtask-fold" data-toggle-done>' +
+      (showDone ? "완료 항목 숨기기" : icon("check", 12) + " 완료 " + doneCount + "개 보기") + "</button>"
+    : "";
+  var subtaskRows = subtasks.filter(function (s) { return showDone || !s.done; }).map(function (s) {
     var isEditing = editingSubtask && editingSubtask.taskId === t.id && editingSubtask.subtaskId === s.id;
     var textPart = isEditing
       ? '<input type="text" class="stext-edit" data-subtask-edit-input maxlength="200" value="' + escapeHtml(s.text) + '" />'
@@ -854,6 +887,7 @@ export function cardHtml(t, opts) {
     (t.notes ? '<div class="notes" data-open-edit>' + escapeHtml(t.notes) + "</div>" : "") +
     subtaskProgress +
     '<div class="subtasks">' + subtaskRows + "</div>" +
+    foldToggle +
     subtaskAdd +
     '<div class="actions">' +
     '<div class="movegroup">' + moveButtonsHtml(idx, t.status) + "</div>" +
@@ -992,6 +1026,13 @@ export function wireCardEvents(rootEl) {
     if (moveBtn) {
       var cid = moveBtn.closest(".card").dataset.cardId;
       moveTask(cid, parseInt(moveBtn.dataset.move, 10));
+      return;
+    }
+
+    var foldBtn = e.target.closest("[data-toggle-done]");
+    if (foldBtn) {
+      toggleExpandedDone(foldBtn.closest(".card").dataset.cardId);
+      notifyRender();
       return;
     }
 
@@ -1176,8 +1217,13 @@ export function wireCardEvents(rootEl) {
       e.preventDefault();
       subList.classList.remove("drag-over");
       clearDropMarks();
-      var subDropIndex = dropIndexAt(subtaskRowsExcept(subList, draggedSubtask.subtaskId), e.clientY);
-      reorderSubtask(draggedSubtask.taskId, draggedSubtask.subtaskId, subDropIndex);
+      var subRows = subtaskRowsExcept(subList, draggedSubtask.subtaskId);
+      var subDropIndex = dropIndexAt(subRows, e.clientY);
+      var beforeRow = subRows[subDropIndex] || null;
+      var afterRow = !beforeRow && subRows.length ? subRows[subRows.length - 1] : null;
+      reorderSubtask(draggedSubtask.taskId, draggedSubtask.subtaskId,
+        beforeRow ? beforeRow.dataset.subtaskId : null,
+        afterRow ? afterRow.dataset.subtaskId : null);
       draggedSubtask = null;
       return;
     }
