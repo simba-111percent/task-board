@@ -132,20 +132,22 @@ export function initAssigneeTab() {
   activeAssigneeTab = getMyAssignee() || "all";
 }
 
-// Checked subtasks are folded away on active cards so long-running cards (월별 FLEX 결재, 집행 건)
-// show only what's left to do. Which cards are expanded is a per-device view preference, kept in
-// localStorage and never synced - one person peeking at done items shouldn't expand it for all 3.
-var EXPANDED_DONE_KEY = "ops-board-expanded-done";
-var expandedDone = (function () {
-  try { return new Set(JSON.parse(localStorage.getItem(EXPANDED_DONE_KEY) || "[]")); } catch (e) { return new Set(); }
+// Checked subtasks show by default; a card can fold them away ("완료 항목 숨기기") so long-running
+// cards (월별 FLEX 결재, 집행 건) show only what's left to do. Which cards are folded is a per-device
+// view preference, kept in localStorage and never synced - one person folding a card shouldn't fold
+// it for all 3. (An older build folded by default and stored *expanded* ids under
+// "ops-board-expanded-done"; that key is simply ignored now.)
+var COLLAPSED_DONE_KEY = "ops-board-collapsed-done";
+var collapsedDone = (function () {
+  try { return new Set(JSON.parse(localStorage.getItem(COLLAPSED_DONE_KEY) || "[]")); } catch (e) { return new Set(); }
 })();
 
-function toggleExpandedDone(taskId) {
-  if (expandedDone.has(taskId)) expandedDone.delete(taskId); else expandedDone.add(taskId);
+function toggleCollapsedDone(taskId) {
+  if (collapsedDone.has(taskId)) collapsedDone.delete(taskId); else collapsedDone.add(taskId);
   // Drop ids of tasks that no longer exist so the stored list can't grow forever.
   var live = new Set(state.tasks.map(function (t) { return t.id; }));
-  expandedDone.forEach(function (id) { if (!live.has(id)) expandedDone.delete(id); });
-  localStorage.setItem(EXPANDED_DONE_KEY, JSON.stringify(Array.from(expandedDone)));
+  collapsedDone.forEach(function (id) { if (!live.has(id)) collapsedDone.delete(id); });
+  localStorage.setItem(COLLAPSED_DONE_KEY, JSON.stringify(Array.from(collapsedDone)));
 }
 
 var draggedId = null;
@@ -852,7 +854,7 @@ export function cardHtml(t, opts) {
     : "";
   // 완료 카드(history)는 전부 체크돼 있으니 접지 않고 그대로 보여준다.
   var foldable = t.status !== "done" && doneCount > 0;
-  var showDone = !foldable || expandedDone.has(t.id);
+  var showDone = !foldable || !collapsedDone.has(t.id);
   var foldToggle = foldable
     ? '<button type="button" class="subtask-fold" data-toggle-done>' +
       (showDone ? "완료 항목 숨기기" : icon("check", 12) + " 완료 " + doneCount + "개 보기") + "</button>"
@@ -1031,7 +1033,7 @@ export function wireCardEvents(rootEl) {
 
     var foldBtn = e.target.closest("[data-toggle-done]");
     if (foldBtn) {
-      toggleExpandedDone(foldBtn.closest(".card").dataset.cardId);
+      toggleCollapsedDone(foldBtn.closest(".card").dataset.cardId);
       notifyRender();
       return;
     }
