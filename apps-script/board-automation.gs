@@ -328,25 +328,28 @@ const FUND = {
   holidayCalendarId: 'ko.south_korea#holiday@group.v.calendar.google.com',
 
   // ---- 세금계산서 ----
-  // 직접 지출품의서를 쓰는 비고정 거래처만. 고정 건 거래처(메가존소프트·메가존클라우드·레인업)는
-  // 일부러 넣지 않는다 - 넣으면 매달 고정 항목과 중복된다. fundDryRun 로그의 "[목록에 없음]" 거래처 중
-  // 직접 처리하는 곳이 있으면 여기에 추가.
+  // 직접 지출품의서를 쓰는 거래처. fundDryRun 로그의 "[목록에 없음]" 거래처 중 직접 처리하는 곳이
+  // 있으면 여기에 추가. 고정 건과 같은 "법인 + 거래처" 조합(예: 111퍼센트 + 레인업)은 아래에서 자동 제외되니
+  // 고정 건 거래처라도 다른 법인 건을 처리하면 넣어도 된다 (예: 슈퍼리스트 + 레인업).
   //   match: 보낸 사람/제목/본문에서 거래처를 찾는 정규식, name: 보드에 적을 이름,
   //   item: 메일에 품목이 없을 때 쓸 기본 내용 (이카운트 메일은 품목이 안 나옴)
   INVOICE_VENDORS: [
     { match: /맥플러스/, name: '맥플러스', item: 'SW 구매' },
     { match: /지란지교소프트/, name: '지란지교소프트', item: '오피스키퍼' },
     { match: /타라티피에스/, name: '타라티피에스', item: '명함 제작' },
-    { match: /슈퍼리스트/, name: '슈퍼리스트', item: 'HW 구매' }
+    { match: /레인업/, name: '레인업', item: 'HW 구매' }
   ],
-  // 심바가 품의하는 법인. 앞에서부터 먼저 찾은 것 (111퍼센트는 품목명에도 자주 들어가서 맨 뒤)
+  // 심바가 품의하는 법인 (= 공급받는 자). 앞에서부터 먼저 찾은 것
+  // (111퍼센트는 품목명이나 "슈퍼패스트 주식회사_111%" 같은 표기에도 섞여 나와서 맨 뒤)
   CORPS: [
     { match: /리치\s*에일리언/, name: '리치에일리언' },
     { match: /하이페라/, name: '하이페라' },
+    { match: /슈퍼패스트/, name: '슈퍼패스트' },
+    { match: /슈퍼리스트/, name: '슈퍼리스트' },
     { match: /111\s*퍼센트/, name: '111퍼센트' }
   ],
   // 그룹 내 다른 법인 - 이쪽 앞으로 온 세금계산서는 등록하지 않는다 (제목/본문에 먼저 나오면 제외)
-  OTHER_CORPS: [/슈퍼패스트/, /포스트레전드/, /프롬마스/],
+  OTHER_CORPS: [/포스트레전드/, /프롬마스/],
   // 세금계산서가 아닌 메일 / 중복 알림 제외
   SKIP_RULES: [
     { test: m => /hometax\.go\.kr/i.test(m.from), why: '국세청 알림 (거래처 메일과 중복)' },
@@ -502,6 +505,8 @@ function collectInvoices_(window) {
     const found = corpOf(subject) || corpOf(body.slice(0, 3000));
     if (!found) inv.skip = '법인 확인 안 됨';
     else if (found.other) inv.skip = '다른 법인: ' + found.other;
+    else if (FUND.fixed.some(f => f.text.indexOf(found.mine + ' ' + v.name + ' ') === 0))
+      inv.skip = '고정 건 (' + found.mine + ' ' + v.name + ')';
     else inv.corp = found.mine;
   }));
   return out.sort((a, b) => a.date - b.date);
