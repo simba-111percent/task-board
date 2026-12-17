@@ -3,6 +3,8 @@
  *   1부 공통: 보드(Firestore) 읽기/쓰기, 트리거 설치
  *   2부 FLEX 결재 메일 → "N월 FLEX 결재" 카드
  *   3부 월별 자금 집행 + 세금계산서 메일 → "N월 자금 집행 건" 카드
+ *   4부 매달 1일 → "N월 AI 시트 확정" 카드 (Claude Team / ChatGPT Business, 청구일 2영업일 전 기한)
+ *       (4부는 fundDaily 안에서 같이 돈다 - 트리거를 다시 설치할 필요 없음)
  *
  * 설치 (회사 Google 계정 - FLEX/세금계산서 메일을 받는 @111percent.net 계정)
  *   1. script.google.com > 새 프로젝트 > 기본 내용 지우고 이 파일 전체를 붙여넣기
@@ -11,7 +13,7 @@
  *   3. 프로젝트 설정 > 스크립트 속성에 BOARD_CODE 추가
  *      값 = 업무 보드 하단 "동기화" > "코드만 복사"로 복사한 코드.
  *      (코드는 보드 전체 읽기/쓰기 권한이라 이 파일이나 저장소에 절대 적지 말 것)
- *   4. 미리보기: flexDryRun, fundDryRun 실행 → 실행 로그 확인 (보드에는 아무것도 안 씀)
+ *   4. 미리보기: flexDryRun, fundDryRun(자금 집행 + AI 시트) 실행 → 실행 로그 확인 (보드에는 아무것도 안 씀)
  *   5. installTriggers 1회 실행 → FLEX 10분마다, 자금 집행(카드·세금계산서·날짜) 1시간마다
  */
 
@@ -101,6 +103,33 @@ function mutateBoard_(mutator) {
 function findMyTask_(list, title, includeDone) {
   return list.find(t => t.assignee === BOARD.assignee && (includeDone || t.status !== 'done') &&
     String(t.title || '').trim() === title) || null;
+}
+
+/**
+ * 매달 만드는 카드("12월 자금 집행 건" 등)를 찾는다. 제목에 연도가 없고 완료된 카드도 보드에 계속 남으므로,
+ * 완료된 카드는 최근 200일 안에 고친 것만 이번 달 카드로 본다 (작년 같은 달 카드와 헷갈리지 않게).
+ */
+function findMonthCard_(list, title) {
+  const recent = Date.now() - 200 * 86400000;
+  return list.find(t => t.assignee === BOARD.assignee && String(t.title || '').trim() === title &&
+    (t.status !== 'done' || (Number(t.updatedAt) || 0) > recent)) || null;
+}
+
+/** 제목이 titleRe인 완료 안 된 카드마다, 체크 안 된 하위 항목 중 가장 이른 날짜(앞 6자리)를 toDate로 바꿔 카드 날짜로. */
+function syncCardDates_(list, titleRe, toDate, mark) {
+  list.forEach(t => {
+    if (t.assignee !== BOARD.assignee || t.status === 'done' || !titleRe.test(String(t.title || '').trim())) return;
+    const first = (Array.isArray(t.subtasks) ? t.subtasks : [])
+      .filter(s => !s.done)
+      .map(s => parseYymmdd_(s.text))
+      .filter(Boolean)
+      .sort((a, b) => a - b)[0];
+    const want = first ? iso_(toDate(first)) : '';
+    if ((t.date || '') !== want) {
+      t.date = want;
+      mark(t);
+    }
+  });
 }
 
 /** 고정 칸 맨 위에 새 카드를 만들어 list에 넣고 돌려준다. */
@@ -369,9 +398,20 @@ function fundDaily() {
   const seen = JSON.parse(props.getProperty(FUND.invoiceSeenProp) || '[]');
   const seenSet = new Set(seen);
   const invoices = collectInvoices_('newer_than:3d').filter(inv => inv.vendor && !inv.skip && !seenSet.has(inv.key));
+  const seatMonths = JSON.parse(props.getProperty(SEAT.createdProp) || '[]');
+  let seatMade = '';
 
-  mutateBoard_(list => fundMutate_(list, today, holidays, invoices));
+  mutateBoard_(list => {
+    const changed = fundMutate_(list, today, holidays, invoices);
+    const mark = t => { t.updatedAt = Date.now(); if (changed.indexOf(t) === -1) changed.push(t); };
+    seatMade = seatMutate_(list, today, holidays, seatMonths, mark); // 4부
+    return changed;
+  });
 
+  if (seatMade) {
+    seatMonths.push(seatMade);
+    props.setProperty(SEAT.createdProp, JSON.stringify(seatMonths.slice(-SEAT.createdLimit)));
+  }
   if (invoices.length) {
     invoices.forEach(inv => seen.push(inv.key));
     props.setProperty(FUND.invoiceSeenProp, JSON.stringify(seen.slice(-FUND.invoiceSeenLimit)));
@@ -404,7 +444,9 @@ function fundDryRun() {
 
   const fresh = all.filter(inv => inv.vendor && !inv.skip && !seenSet.has(inv.key) &&
     (Date.now() - inv.date.getTime()) < 3 * 86400000); // fundDaily와 같은 3일 창
-  const changed = fundMutate_(readBoardTasks_(), today, holidays, fresh);
+  const list = readBoardTasks_();
+  const changed = fundMutate_(list, today, holidays, fresh);
+  seatPreview_(list, today, holidays, changed);
   if (!changed.length) Logger.log('보드 변경 없음');
   changed.forEach(t => Logger.log('[적용 예정] ' + t.title + ' → 날짜 ' + (t.date || '(없음)') + ', 하위 ' + t.subtasks.length + '개'));
 }
@@ -437,26 +479,14 @@ function fundMutate_(list, today, holidays, invoices) {
   });
 
   // 3. 카드 날짜 = 다음 작성일
-  list.forEach(t => {
-    if (t.assignee !== BOARD.assignee || t.status === 'done' || !FUND.cardTitleRe.test(String(t.title || '').trim())) return;
-    const pendingExec = (Array.isArray(t.subtasks) ? t.subtasks : [])
-      .filter(s => !s.done)
-      .map(s => parseYymmdd_(s.text))
-      .filter(Boolean)
-      .sort((a, b) => a - b)[0];
-    const want = pendingExec ? iso_(bizDaysBefore_(pendingExec, FUND.writeLeadBizDays, holidays)) : '';
-    if ((t.date || '') !== want) {
-      t.date = want;
-      mark(t);
-    }
-  });
+  syncCardDates_(list, FUND.cardTitleRe, d => bizDaysBefore_(d, FUND.writeLeadBizDays, holidays), mark);
   return changed;
 }
 
 /** y년 m월 카드를 찾고(완료 포함), 없으면 고정 건을 채워 새로 만든다. */
 function ensureFundCard_(list, y, m, holidays, mark) {
   const title = FUND.cardTitle(m);
-  const existing = findMyTask_(list, title, true);
+  const existing = findMonthCard_(list, title);
   if (existing) return existing;
   const prev = list
     .filter(t => t.assignee === BOARD.assignee && FUND.cardTitleRe.test(String(t.title || '').trim()))
@@ -638,6 +668,93 @@ function yymmdd_(d) { return iso_(d).slice(2).replace(/-/g, ''); }
 function fmtMd_(d) {
   return String(d.getUTCMonth() + 1).padStart(2, '0') + '/' + String(d.getUTCDate()).padStart(2, '0') +
     '(' + '일월화수목금토'.charAt(d.getUTCDay()) + ')';
+}
+
+// ============================================================================
+// 4부. AI 시트 확정 (Claude Team / ChatGPT Business)
+// ============================================================================
+
+/**
+ * 양쪽 플랜을 오가는 변경이 많아서, 청구일 2영업일 전까지 남은 시트를 실제 인원에 맞게 확정한다.
+ *   - 매달 1일(fundDaily가 1시간마다 돌다가) 고정 칸 맨 위에 "N월 AI 시트 확정" 카드를 만든다.
+ *     하위 항목 = "YYMMDD(확정 기한) 플랜 시트 확정 (MM/dd 청구)", 기한 이른 순.
+ *   - 확정 기한 = 청구일의 2영업일 전 (주말·공휴일·연말 휴무 제외). 청구일은 카드 결제라 당기지 않는다.
+ *   - 카드 날짜 = 체크 안 된 항목 중 가장 이른 기한 → 캘린더에 뜨고, 지나면 "지연". 다 체크하면 비워짐.
+ *   - 한 번 만든 달은 스크립트 속성 AI_SEAT_MONTHS에 적어 두어서, 카드를 지워도 다시 만들지 않는다.
+ *   - 그 달 기한이 이미 다 지났으면 만들지 않는다 (월 중간에 설치해도 지난 기한 카드가 생기지 않게).
+ */
+const SEAT = {
+  cardTitle: month => month + '월 AI 시트 확정',
+  cardTitleRe: /^(\d{1,2})월 AI 시트 확정$/,
+  categoryId: 'cat-buy', // 구매·발주 (지난달 카드가 있으면 그 카테고리를 따라감)
+  leadBizDays: 2,
+  plans: [
+    { day: 8, name: 'ChatGPT Business' },
+    { day: 13, name: 'Claude Team' }
+  ],
+  createdProp: 'AI_SEAT_MONTHS',
+  createdLimit: 36
+};
+
+/** y년 m월 플랜별 {name, bill(청구일), due(확정 기한)}, 기한 이른 순 */
+function seatSchedule_(y, m, holidays) {
+  return SEAT.plans.map(p => {
+    const bill = new Date(Date.UTC(y, m - 1, p.day));
+    return { name: p.name, bill: bill, due: bizDaysBefore_(bill, SEAT.leadBizDays, holidays) };
+  }).sort((a, b) => a.due - b.due);
+}
+
+function seatSubtaskText_(s) {
+  return yymmdd_(s.due) + ' ' + s.name + ' 시트 확정 (' + fmtMd_(s.bill) + ' 청구)';
+}
+
+function seatNotes_(sched) {
+  return sched.map(s => s.name + ': ' + fmtMd_(s.bill) + ' 청구 ← ' + fmtMd_(s.due) + '까지 확정').join('\n') +
+    '\n남은 시트를 실제 사용 인원에 맞게 정리 (플랜 변경·퇴사·신규 반영)';
+}
+
+/**
+ * 이번 달 카드가 필요하면 만들고, 완료 안 된 AI 시트 카드들의 날짜를 맞춘다.
+ * createdMonths: 이미 만든 달 ['2027-01', ...]. 반환: 이번 실행에서 기록할 달 키 (없으면 '').
+ */
+function seatMutate_(list, today, holidays, createdMonths, mark) {
+  const key = today.y + '-' + String(today.m).padStart(2, '0');
+  let made = '';
+  if (createdMonths.indexOf(key) === -1) {
+    const title = SEAT.cardTitle(today.m);
+    if (findMonthCard_(list, title)) {
+      made = key; // 손으로 이미 만든 카드가 있음 → 기록만
+    } else {
+      const sched = seatSchedule_(today.y, today.m, holidays);
+      const todayIso = today.y + '-' + String(today.m).padStart(2, '0') + '-' + String(today.d).padStart(2, '0');
+      if (sched.some(s => iso_(s.due) >= todayIso)) {
+        const prev = list
+          .filter(t => t.assignee === BOARD.assignee && SEAT.cardTitleRe.test(String(t.title || '').trim()))
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+        const task = newPinnedTask_(list, title, prev ? prev.category : SEAT.categoryId, seatNotes_(sched));
+        task.subtasks = sched.map(s => newSubtask_(seatSubtaskText_(s)));
+        mark(task);
+        made = key;
+      }
+    }
+  }
+  syncCardDates_(list, SEAT.cardTitleRe, d => d, mark);
+  return made;
+}
+
+/** fundDryRun에서 부른다: 이번 달/다음 달 AI 시트 일정과 지금 실행하면 생길 변경을 로그로 (보드에는 안 씀) */
+function seatPreview_(list, today, holidays, changed) {
+  [0, 1].forEach(offset => {
+    const ym = addMonths_(today.y, today.m, offset);
+    Logger.log('==== ' + SEAT.cardTitle(ym.m) + ' (' + ym.y + ') ====');
+    seatSchedule_(ym.y, ym.m, holidays).forEach(s => Logger.log('  □ ' + seatSubtaskText_(s)));
+  });
+  const months = JSON.parse(PropertiesService.getScriptProperties().getProperty(SEAT.createdProp) || '[]');
+  const mark = t => { if (changed.indexOf(t) === -1) changed.push(t); };
+  const made = seatMutate_(list, today, holidays, months, mark);
+  if (!made && months.indexOf(today.y + '-' + String(today.m).padStart(2, '0')) === -1) {
+    Logger.log('이번 달 AI 시트 확정 기한이 이미 지나서 이번 달 카드는 만들지 않음 → 다음 달 1일에 생성');
+  }
 }
 
 /** "270125 리치에일리언 ..." → 2027-01-25 (UTC Date). 형식이 아니면 null. */
